@@ -1,0 +1,89 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #050507;
+    color: #f3f4f6;
+    overflow-x: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+}
+
+/* 2-Minute Warning: Red, White, and Black blinking animation */
+@keyframes blink-tri-color {
+  0%, 32% {
+    background-color: #dc2626; /* Vibrant Red */
+    color: #ffffff;
+  }
+  33%, 65% {
+    background-color: #ffffff; /* Crisp White */
+    color: #09090b; /* Deep Black text */
+  }
+  66%, 99% {
+    background-color: #09090b; /* Deep Black */
+    color: #ffffff;
+  }
+}
+
+@keyframes blink-tri-border {
+  0%, 32% {
+    border-color: #dc2626;
+    box-shadow: 0 0 50px rgba(220, 38, 38, 0.6);
+  }
+  33%, 65% {
+    border-color: #ffffff;
+    box-shadow: 0 0 50px rgba(255, 255, 255, 0.7);
+  }
+  66%, 99% {
+    border-color: #27272a;
+    box-shadow: 0 0 40px rgba(0, 0, 0, 0.9);
+  }
+}
+
+@keyframes pulse-intense {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.02);
+    opacity: 0.95;
+  }
+}
+
+@keyframes time-up-flash {
+  0%, 100% {
+    background-color: #dc2626;
+  }
+  50% {
+    background-color: #b91c1c;
+  }
+}
+
+.animate-tri-color-blink {
+  animation: blink-tri-color 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.animate-tri-color-fast {
+  animation: blink-tri-color 0.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.animate-tri-color-smooth {
+  animation: blink-tri-color 2.4s ease-in-out infinite;
+}
+
+.animate-time-up-bg {
+  animation: time-up-flash 2s ease-in-out infinite;
+}
+
+.font-mono-numbers {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}

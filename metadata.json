@@ -1,0 +1,6 @@
+{
+  "name": "Kingdom Kreativez Countdown Timer",
+  "description": "Professional full-screen countdown timer with live East African Time (EAT), dual Viewer and Set links, 2-minute multi-color warning blink, and full-screen Time Is Up alert.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
