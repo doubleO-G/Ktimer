@@ -46,12 +46,13 @@ const DEFAULT_STATE: TimerState = {
 };
 
 export default function App() {
-  // Determine mode from URL query parameters (?mode=viewer or ?mode=controller/set)
+  // Determine mode from the URL or the timer subdomain.
   const [mode, setMode] = useState<AppMode>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      const urlMode = params.get('mode');
-      if (urlMode === 'viewer') return 'viewer';
+      if (params.get('mode') === 'viewer' || window.location.hostname.startsWith('timer.')) {
+        return 'viewer';
+      }
     }
     return 'controller';
   });
@@ -83,7 +84,9 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       // In viewer mode, start with modal closed
-      if (params.get('mode') === 'viewer') return false;
+      if (params.get('mode') === 'viewer' || window.location.hostname.startsWith('timer.')) {
+        return false;
+      }
       // In controller mode, start open so they can easily set the timer
       return true;
     }
