@@ -2,6 +2,7 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import fs from "fs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,10 +22,41 @@ interface TimerState {
   targetEndTime: number | null;
   overtimeSeconds: number;
   lastUpdatedAt: number;
+  updatedAt: number;
   eventTitle: string;
 }
 
-let timerState: TimerState = {
+const STATE_FILE = path.join(process.cwd(), "timer-state.json");
+
+function loadState(): TimerState | null {
+  try {
+    if (!fs.existsSync(STATE_FILE)) return null;
+    const state = JSON.parse(fs.readFileSync(STATE_FILE, "utf8")) as TimerState;
+    if (!state || typeof state !== 'object' || typeof state.isRunning !== 'boolean') return null;
+    // State files created before updatedAt existed use their last action time.
+    state.updatedAt = Number.isFinite(state.updatedAt)
+      ? state.updatedAt
+      : Number.isFinite(state.lastUpdatedAt) ? state.lastUpdatedAt : 0;
+    if (!state.isRunning) state.targetEndTime = null;
+    return state;
+  } catch {
+    return null;
+  }
+}
+
+function saveState(state: TimerState): void {
+  // Each worker needs its own temporary file so their writes cannot interleave.
+  const tempFile = `${STATE_FILE}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    fs.writeFileSync(tempFile, JSON.stringify(state), "utf8");
+    fs.renameSync(tempFile, STATE_FILE);
+  } catch (error) {
+    console.error("Failed to save timer state:", error);
+    try { fs.unlinkSync(tempFile); } catch {}
+  }
+}
+
+const defaultTimerState: TimerState = {
   durationSeconds: 600,
   remainingSeconds: 600,
   isRunning: false,
@@ -33,8 +65,16 @@ let timerState: TimerState = {
   targetEndTime: null,
   overtimeSeconds: 0,
   lastUpdatedAt: Date.now(),
+  updatedAt: Date.now(),
   eventTitle: 'Kingdom Kreativez Krafts Stage Session',
 };
+
+let timerState: TimerState = loadState() ?? defaultTimerState;
+
+function refreshStateFromFile(): void {
+  const latestState = loadState();
+  if (latestState && latestState.updatedAt > timerState.updatedAt) timerState = latestState;
+}
 
 // Connected SSE clients for instantaneous real-time sync across all devices
 interface SSEClient {
@@ -81,11 +121,13 @@ function broadcastState() {
 
 // REST Endpoints
 app.get('/api/timer', (_req, res) => {
+  refreshStateFromFile();
   res.json(computeLiveState());
 });
 
 app.post('/api/timer/action', (req, res) => {
-  const { action, payload } = req.body;
+  refreshStateFromFile();
+  const { action, payload, clientUpdatedAt } = req.body;
   const now = Date.now();
 
   if (action === 'start') {
@@ -101,6 +143,7 @@ app.post('/api/timer/action', (req, res) => {
     const live = computeLiveState();
     timerState.remainingSeconds = live.remainingSeconds;
     timerState.overtimeSeconds = live.overtimeSeconds;
+    timerState.isExpired = live.isExpired;
     timerState.isRunning = false;
     timerState.isPaused = true;
     timerState.targetEndTime = null;
@@ -140,6 +183,12 @@ app.post('/api/timer/action', (req, res) => {
   }
 
   timerState.lastUpdatedAt = now;
+  timerState.updatedAt = Math.max(
+    now,
+    timerState.updatedAt + 1,
+    Number.isFinite(clientUpdatedAt) ? clientUpdatedAt + 1 : 0,
+  );
+  saveState(timerState);
   broadcastState();
   res.json(computeLiveState());
 });
@@ -155,12 +204,20 @@ app.get('/api/timer/events', (_req, res) => {
   const client: SSEClient = { id: clientId, res };
   clients.push(client);
 
+  refreshStateFromFile();
   res.write(`data: ${JSON.stringify(computeLiveState())}\n\n`);
 
   _req.on('close', () => {
     clients = clients.filter((c) => c.id !== clientId);
   });
 });
+
+// Pick up changes made by other workers and send them to this worker's SSE clients.
+setInterval(() => {
+  if (clients.length === 0) return;
+  refreshStateFromFile();
+  broadcastState();
+}, 1000);
 
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';

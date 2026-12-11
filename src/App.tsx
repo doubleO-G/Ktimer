@@ -42,16 +42,18 @@ const DEFAULT_STATE: TimerState = {
   isExpired: false,
   targetEndTime: null,
   lastUpdatedAt: Date.now(),
+  updatedAt: 0,
   overtimeSeconds: 0,
 };
 
 export default function App() {
-  // Determine mode from URL query parameters (?mode=viewer or ?mode=controller/set)
+  // Determine mode from the URL or the timer subdomain.
   const [mode, setMode] = useState<AppMode>(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      const urlMode = params.get('mode');
-      if (urlMode === 'viewer') return 'viewer';
+      if (params.get('mode') === 'viewer' || window.location.hostname.startsWith('timer.')) {
+        return 'viewer';
+      }
     }
     return 'controller';
   });
@@ -69,7 +71,8 @@ export default function App() {
   const [timerState, setTimerState] = useState<TimerState>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_STATE);
-      if (saved) return { ...DEFAULT_STATE, ...JSON.parse(saved) };
+      // The server is authoritative after a reload; old optimistic actions are not.
+      if (saved) return { ...DEFAULT_STATE, ...JSON.parse(saved), updatedAt: 0 };
     } catch {}
     return DEFAULT_STATE;
   });
@@ -83,7 +86,9 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       // In viewer mode, start with modal closed
-      if (params.get('mode') === 'viewer') return false;
+      if (params.get('mode') === 'viewer' || window.location.hostname.startsWith('timer.')) {
+        return false;
+      }
       // In controller mode, start open so they can easily set the timer
       return true;
     }
@@ -120,6 +125,28 @@ export default function App() {
   // Broadcast channel for instantaneous cross-tab synchronization
   const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
   const instanceIdRef = useRef(`client_${Math.random().toString(36).substring(2, 9)}`);
+  const lastActionAtRef = useRef(0);
+  const latestUpdatedAtRef = useRef(timerState.updatedAt ?? 0);
+
+  const applyIncomingState = useCallback((data: Partial<TimerState> & { eventTitle?: string }) => {
+    if (!Number.isFinite(data.updatedAt)) return;
+    const updatedAt = data.updatedAt!;
+    if (updatedAt < lastActionAtRef.current || updatedAt < latestUpdatedAtRef.current) return;
+
+    latestUpdatedAtRef.current = updatedAt;
+    const { eventTitle, ...incomingState } = data;
+    setTimerState((prev) => updatedAt < (prev.updatedAt ?? 0)
+      ? prev
+      : { ...prev, ...incomingState, updatedAt });
+    if (eventTitle) setSettings((prev) => ({ ...prev, eventTitle }));
+  }, []);
+
+  const markLocalAction = (now: number) => {
+    const updatedAt = Math.max(now, latestUpdatedAtRef.current + 1, lastActionAtRef.current + 1);
+    lastActionAtRef.current = updatedAt;
+    latestUpdatedAtRef.current = updatedAt;
+    return updatedAt;
+  };
 
   // Generate URLs for Viewer and Set Links
   const baseUrl = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
@@ -174,7 +201,7 @@ export default function App() {
           if (senderId === instanceIdRef.current) return;
 
           if (type === 'SYNC_STATE' && payload) {
-            setTimerState((prev) => ({ ...prev, ...(payload as Partial<TimerState>) }));
+            applyIncomingState(payload as Partial<TimerState>);
           } else if (type === 'ACTION_UPDATE_SETTINGS' && payload) {
             setSettings((prev) => ({ ...prev, ...(payload as Partial<TimerSettings>) }));
           }
@@ -186,7 +213,7 @@ export default function App() {
       if (e.key === STORAGE_KEY_STATE && e.newValue) {
         try {
           const newState = JSON.parse(e.newValue);
-          setTimerState((prev) => ({ ...prev, ...newState }));
+          applyIncomingState(newState);
         } catch {}
       } else if (e.key === STORAGE_KEY_SETTINGS && e.newValue) {
         try {
@@ -203,7 +230,7 @@ export default function App() {
         broadcastChannelRef.current.close();
       }
     };
-  }, []);
+  }, [applyIncomingState]);
 
   // -------------------------------------------------------------
   // Multi-Device Server-Sent Events (SSE) Synchronization
@@ -214,22 +241,7 @@ export default function App() {
     fetch('/api/timer')
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data) {
-          setTimerState((prev) => ({
-            ...prev,
-            durationSeconds: data.durationSeconds,
-            remainingSeconds: data.remainingSeconds,
-            isRunning: data.isRunning,
-            isPaused: data.isPaused,
-            isExpired: data.isExpired,
-            targetEndTime: data.targetEndTime,
-            overtimeSeconds: data.overtimeSeconds || 0,
-            lastUpdatedAt: data.lastUpdatedAt,
-          }));
-          if (data.eventTitle) {
-            setSettings((s) => ({ ...s, eventTitle: data.eventTitle }));
-          }
-        }
+        if (data) applyIncomingState(data);
       })
       .catch(() => {});
 
@@ -240,22 +252,7 @@ export default function App() {
       eventSource.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
-          if (data) {
-            setTimerState((prev) => ({
-              ...prev,
-              durationSeconds: data.durationSeconds,
-              remainingSeconds: data.remainingSeconds,
-              isRunning: data.isRunning,
-              isPaused: data.isPaused,
-              isExpired: data.isExpired,
-              targetEndTime: data.targetEndTime,
-              overtimeSeconds: data.overtimeSeconds || 0,
-              lastUpdatedAt: data.lastUpdatedAt,
-            }));
-            if (data.eventTitle) {
-              setSettings((s) => ({ ...s, eventTitle: data.eventTitle }));
-            }
-          }
+          if (data) applyIncomingState(data);
         } catch {}
       };
     } catch {}
@@ -265,19 +262,7 @@ export default function App() {
       fetch('/api/timer')
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (data) {
-            setTimerState((prev) => ({
-              ...prev,
-              durationSeconds: data.durationSeconds,
-              remainingSeconds: data.remainingSeconds,
-              isRunning: data.isRunning,
-              isPaused: data.isPaused,
-              isExpired: data.isExpired,
-              targetEndTime: data.targetEndTime,
-              overtimeSeconds: data.overtimeSeconds || 0,
-              lastUpdatedAt: data.lastUpdatedAt,
-            }));
-          }
+          if (data) applyIncomingState(data);
         })
         .catch(() => {});
     }, 2000);
@@ -286,15 +271,18 @@ export default function App() {
       if (eventSource) eventSource.close();
       clearInterval(pollInterval);
     };
-  }, []);
+  }, [applyIncomingState]);
 
   // Dispatch action to server so ALL devices on the network sync
-  const sendServerAction = (action: string, payload?: Record<string, unknown>) => {
+  const sendServerAction = (action: string, clientUpdatedAt: number, payload?: Record<string, unknown>) => {
     fetch('/api/timer/action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, payload }),
-    }).catch(() => {});
+      body: JSON.stringify({ action, payload, clientUpdatedAt }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => { if (data) applyIncomingState(data); })
+      .catch(() => {});
   };
 
   // Broadcast state helper
@@ -336,6 +324,7 @@ export default function App() {
     }
 
     const interval = setInterval(() => {
+      if (latestUpdatedAtRef.current > (timerState.updatedAt ?? 0)) return;
       const now = Date.now();
       const diffMs = timerState.targetEndTime! - now;
       const remaining = Math.max(0, Math.ceil(diffMs / 1000));
@@ -345,13 +334,16 @@ export default function App() {
         const isFreshExpiry = !timerState.isExpired;
         const overtime = Math.max(1, Math.floor(Math.abs(diffMs) / 1000));
 
-        setTimerState((prev) => ({
-          ...prev,
-          remainingSeconds: 0,
-          isExpired: true,
-          overtimeSeconds: overtime,
-          lastUpdatedAt: now,
-        }));
+        setTimerState((prev) => {
+          if (!prev.isRunning || prev.targetEndTime !== timerState.targetEndTime) return prev;
+          return {
+            ...prev,
+            remainingSeconds: 0,
+            isExpired: true,
+            overtimeSeconds: overtime,
+            lastUpdatedAt: now,
+          };
+        });
 
         if (isFreshExpiry && !hasPlayedTimeUpAlarmRef.current) {
           hasPlayedTimeUpAlarmRef.current = true;
@@ -360,11 +352,10 @@ export default function App() {
           }
         }
       } else {
-        setTimerState((prev) => ({
-          ...prev,
-          remainingSeconds: remaining,
-          lastUpdatedAt: now,
-        }));
+        setTimerState((prev) => {
+          if (!prev.isRunning || prev.targetEndTime !== timerState.targetEndTime) return prev;
+          return { ...prev, remainingSeconds: remaining, lastUpdatedAt: now };
+        });
 
         // Check for 2-Minute threshold trigger:
         // "once it reaches 2min it can blick red and white and black"
@@ -385,6 +376,7 @@ export default function App() {
   // -------------------------------------------------------------
   const handleStart = () => {
     const now = Date.now();
+    const updatedAt = markLocalAction(now);
     const currentRemaining = timerState.remainingSeconds > 0 ? timerState.remainingSeconds : timerState.durationSeconds;
     const targetEnd = now + currentRemaining * 1000;
 
@@ -402,15 +394,17 @@ export default function App() {
       isExpired: false,
       overtimeSeconds: 0,
       lastUpdatedAt: now,
+      updatedAt,
     };
 
     setTimerState(nextState);
     broadcastState(nextState);
-    sendServerAction('start');
+    sendServerAction('start', updatedAt);
   };
 
   const handlePause = () => {
     const now = Date.now();
+    const updatedAt = markLocalAction(now);
     const remaining = timerState.targetEndTime
       ? Math.max(0, Math.ceil((timerState.targetEndTime - now) / 1000))
       : timerState.remainingSeconds;
@@ -422,11 +416,12 @@ export default function App() {
       isPaused: true,
       targetEndTime: null,
       lastUpdatedAt: now,
+      updatedAt,
     };
 
     setTimerState(nextState);
     broadcastState(nextState);
-    sendServerAction('pause');
+    sendServerAction('pause', updatedAt);
   };
 
   const handleReset = () => {
@@ -434,6 +429,8 @@ export default function App() {
     hasPlayedTimeUpAlarmRef.current = false;
     setIsPreviewTwoMinBlink(false);
     setIsPreviewTimeUp(false);
+    const now = Date.now();
+    const updatedAt = markLocalAction(now);
 
     const nextState: TimerState = {
       ...timerState,
@@ -443,12 +440,13 @@ export default function App() {
       isExpired: false,
       overtimeSeconds: 0,
       targetEndTime: null,
-      lastUpdatedAt: Date.now(),
+      lastUpdatedAt: now,
+      updatedAt,
     };
 
     setTimerState(nextState);
     broadcastState(nextState);
-    sendServerAction('reset');
+    sendServerAction('reset', updatedAt);
   };
 
   const handleSetDuration = (seconds: number) => {
@@ -458,28 +456,31 @@ export default function App() {
     setIsPreviewTimeUp(false);
 
     const now = Date.now();
-    const isCurrentlyRunning = timerState.isRunning;
-    const targetEnd = isCurrentlyRunning ? now + seconds * 1000 : null;
+    const updatedAt = markLocalAction(now);
 
     const nextState: TimerState = {
       ...timerState,
       durationSeconds: seconds,
       remainingSeconds: seconds,
-      targetEndTime: targetEnd,
+      isRunning: false,
+      isPaused: false,
+      targetEndTime: null,
       isExpired: false,
       overtimeSeconds: 0,
       lastUpdatedAt: now,
+      updatedAt,
     };
 
     setTimerState(nextState);
     broadcastState(nextState);
-    sendServerAction('setDuration', { durationSeconds: seconds, eventTitle: settings.eventTitle });
+    sendServerAction('setDuration', updatedAt, { durationSeconds: seconds, eventTitle: settings.eventTitle });
   };
 
   const handleAddSeconds = (seconds: number) => {
     const currentRemaining = timerState.remainingSeconds;
     const newRemaining = Math.max(0, currentRemaining + seconds);
     const now = Date.now();
+    const updatedAt = markLocalAction(now);
     const targetEnd = timerState.isRunning ? now + newRemaining * 1000 : null;
 
     if (newRemaining > 120) {
@@ -495,11 +496,12 @@ export default function App() {
       targetEndTime: targetEnd,
       isExpired: newRemaining <= 0,
       lastUpdatedAt: now,
+      updatedAt,
     };
 
     setTimerState(nextState);
     broadcastState(nextState);
-    sendServerAction('addSeconds', { seconds });
+    sendServerAction('addSeconds', updatedAt, { seconds });
   };
 
   const handleUpdateSettings = (partial: Partial<TimerSettings>) => {
