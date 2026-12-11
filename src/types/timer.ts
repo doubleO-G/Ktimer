@@ -22,6 +22,7 @@ export interface TimerState {
   isExpired: boolean;
   targetEndTime: number | null; // Milliseconds timestamp
   lastUpdatedAt: number;
+  updatedAt: number; // Changes only when an action changes the shared timer.
   overtimeSeconds: number;
 }
 
